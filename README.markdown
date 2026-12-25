@@ -18,12 +18,12 @@ This does two things:
  - Creates a `Data` directory in your project root (you can override this) as well as a file called "clowns.json"
  - Creates an in-memory list that you can now query using LINQ like you always have (LINQ to Objects)
  
-You can also run this Async if you have a lot of writes:
+You can also run this Async if you have a lot of writes. `SaveAsync()` returns a `Task` - await it (or otherwise wait for it) before you rely on the file being written, and so that a failed write is reported to you instead of being lost:
 
 ```csharp
 dynamic db = new BiggyDB();
 db.Clowns.Add(new { Name = "Fully Dully", Age = 1002 });
-db.Clowns.SaveAsync();
+await db.Clowns.SaveAsync();
 ```
 
 ## It's Not All Dynamic
@@ -42,8 +42,12 @@ class Product {
   }
 
   public override bool Equals(object obj) {
-    var p1 = (Product)obj;
-    return this.Sku == p1.Sku;
+    var p1 = obj as Product;
+    return p1 != null && this.Sku == p1.Sku;
+  }
+
+  public override int GetHashCode() {
+    return this.Sku == null ? 0 : this.Sku.GetHashCode();
   }
 } 
 
@@ -58,6 +62,11 @@ The list infers a few things for you:
 
 Secondly - notice how `Equals()` is overridden here? This is so that IEnumerable stuff in C# can know whether it's dealing with the same object. If you override `Equals` as I have here,
 you can use `Add()` and it acts like an Upsert.
+
+Two rules for that `Equals`:
+
+ - Override `GetHashCode()` to match it (same fields). The list keeps a hash index of its items, so two items that are `Equals` must have the same hash code or the upsert will not find the existing one.
+ - Don't cast blindly (`(Product)obj`) - `Equals` gets called with `null` and with other types, and it must answer `false` rather than throw.
 
 Basically what I'm saying is that **Biggy is simply a List implementation with disk persistence**.
 
@@ -107,11 +116,11 @@ Biggy won't know which directory to use and will default to the current executio
 protected void Application_Start()
 {
     //...
-    DB.Load(HttpRuntime.AppDomainAppPath);
+    DB.Load(HostingEnvironment.MapPath("~/App_Data"));
 }
 ```
 
-This will send in your current web root, and you'll be good to go.
+This puts the files in `App_Data\Data`. **Use `App_Data`, not the web root**: IIS will not serve anything under `App_Data`, whereas a `Data` folder in the web root can be downloaded by anyone who guesses `/Data/products.json`.
 
 
 
@@ -120,6 +129,14 @@ This will send in your current web root, and you'll be good to go.
 Every time you instantiate a list, it tries to read it's data from disk. This is a one-time read on instantiation, but if you have a lot of data this can be a perf-killer (among other things). You may want to instantiate your list when your program starts up and then pass a reference to it throughout your app. 
 
 Each list type has it's own file for performance reasons. 
+
+A few more things worth knowing:
+
+ - **Saving is atomic.** `Save()` writes a temporary file next to the data file and then swaps it in, so a crash or a full disk in the middle of a save leaves the previous file intact instead of a half-written one.
+ - **Lists are safe to share between threads.** Adds, removes, saves and enumeration can run concurrently (which is what a static list in a web app needs). Enumerating gives you a snapshot, so a `foreach` is never broken by another thread's write. The *items* are your own objects though - if two requests change the same `Product` at once, that's between them.
+ - **One process per file.** Nothing coordinates two processes (or two list instances) writing the same file; the last `Save()` wins.
+ - **The db name becomes a file name**, so it can't contain path separators or `..`. Don't build it from user input without checking it against your own list of names.
+ - `inMemory: true` gives you a list that never touches the disk - handy for tests.
 
 
 ## What It's Good For
@@ -140,6 +157,26 @@ Writing 1000 records in a batch takes about 30ms (give or take), writing in a lo
 
 There's a lot to do to make this a bit more functional, but for now it does what I envisioned.
 
+
+## Tests
+
+The tests that run anywhere live in `perf-harness/` (they need the .NET 8 SDK, on Windows, Linux or macOS):
+
+```
+dotnet test perf-harness/Biggy.Characterization
+dotnet test perf-harness/Biggy.BiggyList.Characterization
+dotnet test perf-harness/Biggy.MassiveList.Characterization
+dotnet test perf-harness/Biggy.Integration.Tests
+```
+
+The integration tests exercise `DBTable`, `PGTable` and `MassiveList` against real databases. They are skipped unless you point them at a scratch database (each run creates and drops its own tables):
+
+```
+BIGGY_TEST_SQLSERVER="Server=127.0.0.1,1433;Database=biggy_test;User Id=...;Password=...;"
+BIGGY_TEST_POSTGRES="Host=127.0.0.1;Database=biggy_test;Username=...;Password=..."
+```
+
+`perf-harness/Biggy.Net45.CompileCheck` and `perf-harness/Biggy.Samples.CompileCheck` compile the library and the sample projects against .NET Framework 4.5 with C# 5, to make sure the Visual Studio solution still builds. `ROADMAP.md` has the audit this all came out of and what is still open.
 
 ## Wanna Help?
 

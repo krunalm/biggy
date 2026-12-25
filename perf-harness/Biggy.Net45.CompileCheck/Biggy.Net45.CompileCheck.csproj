@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <!--
     Compile-only guard for the legacy build. Biggy.sln targets .NET Framework 4.5
@@ -39,7 +39,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Inflector" Version="1.0.0" />
-    <PackageReference Include="Newtonsoft.Json" Version="6.0.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Npgsql" Version="2.0.14.3" />
   </ItemGroup>
 

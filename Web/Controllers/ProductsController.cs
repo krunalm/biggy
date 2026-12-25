@@ -9,20 +9,30 @@ namespace Web.Controllers
 {
     public class ProductsController : Controller
     {
+        // The SKU is a product's identity. It is always taken from the route,
+        // never from posted form fields.
+        static Product Find(string sku)
+        {
+            return DB.Products.FirstOrDefault(x => x.Sku == sku);
+        }
+
         //
         // GET: /Products/
         public ActionResult Index()
         {
-            
-          
           return View(DB.Products);
         }
 
         //
         // GET: /Products/Details/5
-        public ActionResult Details(int id)
+        public ActionResult Details(string id)
         {
-            return View();
+            var product = Find(id);
+            if (product == null)
+            {
+                return HttpNotFound();
+            }
+            return View(product);
         }
 
         //
@@ -35,61 +45,87 @@ namespace Web.Controllers
         //
         // POST: /Products/Create
         [HttpPost]
-        public ActionResult Create(Product product)
+        [ValidateAntiForgeryToken]
+        public ActionResult Create([Bind(Include = "Sku,Name,Price")] Product product)
         {
-            // TODO: Add insert logic here
+            if (String.IsNullOrWhiteSpace(product.Sku))
+            {
+                ModelState.AddModelError("Sku", "A SKU is required.");
+            }
+            else if (Find(product.Sku) != null)
+            {
+                ModelState.AddModelError("Sku", "A product with this SKU already exists.");
+            }
+            if (!ModelState.IsValid)
+            {
+                return View(product);
+            }
             DB.Products.Add(product);
             DB.Products.Save();
             return RedirectToAction("Index");
-
         }
 
         //
         // GET: /Products/Edit/5
         public ActionResult Edit(string id)
         {
-          var product = DB.Products.FirstOrDefault(x => x.Sku == id);
-          return View(product);
+            var product = Find(id);
+            if (product == null)
+            {
+                return HttpNotFound();
+            }
+            return View(product);
         }
 
         //
         // POST: /Products/Edit/5
         [HttpPost]
-        public ActionResult Edit(string id, Product p)
+        [ValidateAntiForgeryToken]
+        public ActionResult Edit(string id, [Bind(Include = "Name,Price")] Product p)
         {
-            // TODO: Add update logic here
-            var product = DB.Products.FirstOrDefault(x => x.Sku == id);
+            var existing = Find(id);
+            if (existing == null)
+            {
+                return HttpNotFound();
+            }
+            // Only Name and Price are editable; identity and creation time stay.
+            p.Sku = existing.Sku;
+            p.CreatedAt = existing.CreatedAt;
+            if (!ModelState.IsValid)
+            {
+                return View(p);
+            }
             DB.Products.Update(p);
             DB.Products.Save();
             return RedirectToAction("Index");
-
         }
 
         //
         // GET: /Products/Delete/5
         public ActionResult Delete(string id)
         {
-          var product = DB.Products.FirstOrDefault(x => x.Sku == id);
-          return View(product);
+            var product = Find(id);
+            if (product == null)
+            {
+                return HttpNotFound();
+            }
+            return View(product);
         }
 
         //
         // POST: /Products/Delete/5
         [HttpPost]
+        [ValidateAntiForgeryToken]
         public ActionResult Delete(string id, FormCollection form)
         {
-            try
+            var product = Find(id);
+            if (product == null)
             {
-                // TODO: Add delete logic here
-                var product = DB.Products.FirstOrDefault(x => x.Sku == id);
-                DB.Products.Remove(product);
-                DB.Products.Save();
-                return RedirectToAction("Index");
+                return HttpNotFound();
             }
-            catch
-            {
-                return View();
-            }
+            DB.Products.Remove(product);
+            DB.Products.Save();
+            return RedirectToAction("Index");
         }
     }
 }

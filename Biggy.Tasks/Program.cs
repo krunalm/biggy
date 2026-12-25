@@ -17,8 +17,8 @@ namespace Biggy.Tasks {
     public Decimal UnitPrice { get; set; }
 
     public override bool Equals(object obj) {
-      var p1 = (Product)obj;
-      return this.Sku.Equals(p1.Sku);
+      var p1 = obj as NWProduct;
+      return p1 != null && this.Sku.Equals(p1.Sku);
     }
 
     // Consistent with Equals (keyed on Sku) for BiggyList's hash index (F4).
@@ -44,8 +44,8 @@ namespace Biggy.Tasks {
     }
 
     public override bool Equals(object obj) {
-      var p1 = (Product)obj;
-      return this.Sku == p1.Sku;
+      var p1 = obj as Product;
+      return p1 != null && this.Sku == p1.Sku;
     }
 
     // Consistent with Equals (keyed on Sku) for BiggyList's hash index (F4).
@@ -130,7 +130,7 @@ namespace Biggy.Tasks {
         products.Add(p);
       }
       sw.Start();
-      products.SaveAsync();
+      products.SaveAsync().Wait();
       sw.Stop();
 
       Console.WriteLine("{0}ms", sw.ElapsedMilliseconds);

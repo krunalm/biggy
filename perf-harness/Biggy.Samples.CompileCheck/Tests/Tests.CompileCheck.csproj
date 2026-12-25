@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\..\Tests\**\*.cs" Exclude="..\..\..\Tests\obj\**;..\..\..\Tests\bin\**" Link="Linked\%(RecursiveDir)%(Filename)%(Extension)" />
+    <PackageReference Include="xunit" Version="1.9.2" />
+  </ItemGroup>
+</Project>

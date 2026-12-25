@@ -578,6 +578,11 @@ namespace Biggy.Massive
     /// Adds a record to the database. You can pass in an Anonymous object, an ExpandoObject,
     /// A regular old POCO, or a NameValueColletion from a Request.Form or Request.QueryString
     /// </summary>
+    /// <remarks>
+    /// Every name in the object becomes a column in the statement, so the
+    /// mass-assignment caution on <see cref="Update(object, object)"/> applies
+    /// here too: do not pass a raw Request.Form.
+    /// </remarks>
     public virtual dynamic Insert(object o) {
       ExpandoObject ex = o.ToExpando();
       if (!IsValid(ex)) {
@@ -647,6 +652,12 @@ namespace Biggy.Massive
     /// Updates a record in the database. You can pass in an Anonymous object, an ExpandoObject,
     /// A regular old POCO, or a NameValueCollection from a Request.Form or Request.QueryString
     /// </summary>
+    /// <remarks>
+    /// Every name in the object becomes a column in the statement. A raw
+    /// Request.Form therefore lets the caller of your page set any column of
+    /// the table (mass assignment): copy the fields you mean to accept into
+    /// an object of your own rather than passing the form straight through.
+    /// </remarks>
     public virtual int Update(object o, object key) {
       if (key == null) throw new ArgumentNullException("key");
       ExpandoObject ex = o.ToExpando();

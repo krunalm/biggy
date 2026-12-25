@@ -41,7 +41,13 @@ namespace Biggy.BiggyList.Characterization {
     public override int GetHashCode() { return Sku == null ? 0 : Sku.GetHashCode(); }
   }
 
+  // Tests that change the process's working directory must not run alongside
+  // each other.
+  [CollectionDefinition("working directory", DisableParallelization = true)]
+  public class WorkingDirectoryCollection { }
+
   // BiggyList / BiggyDB behavior fixed by the audit.
+  [Collection("working directory")]
   public class BiggyListBehaviorTests : IDisposable {
     private readonly string _dir;
 

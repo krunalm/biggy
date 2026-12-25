@@ -33,6 +33,11 @@ namespace Biggy
       // Cached copy handed to enumerators and to Save; dropped on every change
       // and rebuilt on the next read.
       volatile T[] _snapshot = null;
+      // Every save takes a ticket together with its snapshot (under _sync), so
+      // a later ticket always carries state at least as new. The writer (under
+      // _fileLock) refuses to put an older ticket on top of a newer one.
+      long _saveTicket = 0;
+      long _writtenTicket = 0;
 
       public string DbDirectory { get; set; }
       /// <summary>When true the list never reads from or writes to disk.</summary>
@@ -81,7 +86,7 @@ namespace Biggy
         }
         this.DbFileName = this.DbName + ".json";
         this.SetDataDirectory(dbPath);
-        _items = this.InMemory ? new List<T>() : TryLoadFileData(this.DbPath);
+        _items = this.InMemory ? new List<T>() : TryLoadFileData(FileToLoad(dbPath));
         _index = new HashSet<T>(_items);
 
       }
@@ -96,6 +101,21 @@ namespace Biggy
             "'" + dbName + "' is not a valid db name. Use a plain file name without path separators.", "dbName");
         }
         return dbName;
+      }
+
+      // Earlier versions put the default data file in <working directory>\current
+      // (not in a Data folder) unless they ran from bin\Debug or bin\Release.
+      // Such a file is still read when there is none at the current location;
+      // the next Save writes to the current location and leaves the old file alone.
+      string FileToLoad(string dbPath) {
+        var path = this.DbPath;
+        if (dbPath == "current" && !File.Exists(path)) {
+          var legacy = Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), "current"), this.DbFileName);
+          if (File.Exists(legacy)) {
+            return legacy;
+          }
+        }
+        return path;
       }
 
       public void SetDataDirectory(string dbPath) {
@@ -128,35 +148,45 @@ namespace Biggy
       }
 
       public List<T> TryLoadFileData(string path) {
+        var result = ReadFile(path);
+        Raise(this.Loaded, default(T), result);
+        return result;
+      }
 
+      static List<T> ReadFile(string path) {
         List<T> result = null;
         if (File.Exists(path)) {
           // Streamed: the document is never held in memory as one string.
           using (var reader = new StreamReader(path, Encoding.UTF8, true))
           using (var json = new JsonTextReader(reader)) {
-            result = new JsonSerializer().Deserialize<List<T>>(json);
+            result = JsonSerializer.CreateDefault().Deserialize<List<T>>(json);
           }
         }
         // An empty file (or a literal null) is an empty list, not a null one.
-        if (result == null) {
-          result = new List<T>();
-        }
-
-        Raise(this.Loaded, default(T), result);
-
-        return result;
+        return result ?? new List<T>();
       }
 
+      /// <summary>
+      /// Replaces the list's contents with what is in the data file. Changes
+      /// made since the last Save are discarded.
+      /// </summary>
       public void Reload() {
         if (this.InMemory) {
           return;
         }
-        var loaded = TryLoadFileData(this.DbPath);
-        lock (_sync) {
-          _items = loaded;
-          _index = new HashSet<T>(loaded);
-          _snapshot = null;
+        T[] snapshot;
+        // Holding the file lock from the read to the swap keeps a Save on
+        // another thread from landing in between and then being forgotten.
+        lock (_fileLock) {
+          var loaded = ReadFile(this.DbPath);
+          lock (_sync) {
+            _items = loaded;
+            _index = new HashSet<T>(loaded);
+            snapshot = loaded.ToArray();
+            _snapshot = snapshot;
+          }
         }
+        Raise(this.Loaded, default(T), snapshot);
       }
 
       /// <summary>
@@ -266,45 +296,77 @@ namespace Biggy
       }
 
       /// <summary>
-      /// Saves on a thread-pool thread. Await the returned task (or observe it)
-      /// to know the data is on disk and to see any error.
+      /// Saves the list as it is at the time of the call, on a thread-pool
+      /// thread. Await the returned task (or observe it) to know the data is on
+      /// disk and to see any error.
       /// </summary>
       public Task SaveAsync() {
-        return Task.Run(() => { this.Save(); });
+        long ticket;
+        var items = Capture(out ticket);
+        return Task.Run(() => { Write(items, ticket); });
       }
 
       public bool Save() {
-        var items = Snapshot();
+        long ticket;
+        var items = Capture(out ticket);
+        Write(items, ticket);
+        return true;
+      }
+
+      T[] Capture(out long ticket) {
+        lock (_sync) {
+          var snapshot = _snapshot;
+          if (snapshot == null) {
+            snapshot = _items.ToArray();
+            _snapshot = snapshot;
+          }
+          ticket = ++_saveTicket;
+          return snapshot;
+        }
+      }
+
+      void Write(T[] items, long ticket) {
         if (!this.InMemory) {
-          WriteFile(items);
+          lock (_fileLock) {
+            // Overlapping saves can reach this point out of order. If a newer
+            // state is already on disk, this older one must not replace it.
+            if (ticket > _writtenTicket) {
+              WriteFile(items);
+              _writtenTicket = ticket;
+            }
+          }
         }
         Raise(this.Saved, default(T), items);
-        return true;
       }
 
       // Crash-safe save: write a temporary file next to the data file, flush it
       // to disk, then swap it into place. Readers see either the old complete
       // file or the new complete file, never a partial one.
+      // Caller holds _fileLock.
       void WriteFile(T[] items) {
-        lock (_fileLock) {
-          var path = this.DbPath;
-          var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-          try {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) {
-              new JsonSerializer().Serialize(writer, items);
-              writer.Flush();
-              stream.Flush(true);
-            }
-            if (File.Exists(path)) {
-              File.Replace(temp, path, null);
-            } else {
-              File.Move(temp, path);
-            }
-          } catch {
-            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            throw;
+        var path = this.DbPath;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+          using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+          using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) {
+            JsonSerializer.CreateDefault().Serialize(writer, items);
+            writer.Flush();
+            stream.Flush(true);
           }
+          if (!File.Exists(path)) {
+            try {
+              File.Move(temp, path);
+              return;
+            } catch (IOException) {
+              // Another list instance created the file in the meantime;
+              // fall through and replace it.
+              if (!File.Exists(path)) throw;
+            }
+          }
+          File.Replace(temp, path, null);
+        } catch {
+          try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+          throw;
         }
       }
 

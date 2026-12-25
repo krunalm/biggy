@@ -78,14 +78,24 @@ namespace Biggy {
       this.Clear();
     }
 
+    /// <summary>Replaces the list's contents with the rows now in the table.</summary>
     public void Reload() {
-      var loaded = this.Model.All<T>().ToList();
+      T[] snapshot;
       lock (_sync) {
-        _items = loaded;
-        _index = new HashSet<T>(loaded);
-        _snapshot = null;
+        snapshot = LoadFromTable();
       }
-      Raise(this.Loaded, default(T), loaded);
+      Raise(this.Loaded, default(T), snapshot);
+    }
+
+    // Caller holds _sync, as every writer does while it talks to the table, so
+    // the read and the swap cannot interleave with an Add, Update or Remove.
+    T[] LoadFromTable() {
+      var loaded = this.Model.All<T>().ToList();
+      _items = loaded;
+      _index = new HashSet<T>(loaded);
+      var snapshot = loaded.ToArray();
+      _snapshot = snapshot;
+      return snapshot;
     }
 
     /// <summary>
@@ -115,7 +125,7 @@ namespace Biggy {
         //item.Equals()
         var position = _items.IndexOf(item);
         var existing = _items[position];
-        this.Model.Update(item, KeyForStoredItem(item, existing));
+        this.Model.Update(item, KeyOfStoredItem(item, existing));
         _items[position] = item;
         // Swap the stored reference in the index for the new (equal) item.
         _index.Remove(existing);
@@ -128,29 +138,42 @@ namespace Biggy {
       _snapshot = null;
     }
 
-    // The key of the row an incoming item replaces. An equal item usually
-    // arrives without a key (it was built by the caller, not loaded), so the
-    // key comes from the item already stored and is carried over to the new one.
-    object KeyForStoredItem(T incoming, T existing) {
-      var key = this.Model.GetPrimaryKey(incoming);
-      if (this.Model.IsKeySet(key)) {
+    // The key of the row an incoming item replaces: always the key of the item
+    // already stored, because that is the row the list holds. An equal item
+    // usually arrives without a key (it was built by the caller, not loaded),
+    // or - when Equals compares something other than the key - with a
+    // different one; either way the stored key is carried over to it. Only
+    // when the stored item has no key at all is the incoming item's used.
+    object KeyOfStoredItem(T incoming, T existing) {
+      var key = this.Model.GetPrimaryKey(existing);
+      // A stored item came from the table, so whatever key it carries is a real
+      // one - including 0, which IsKeySet reads as "not saved yet" for a new item.
+      if (DBTable.HasKeyValue(key)) {
+        if (!Equals(key, this.Model.GetPrimaryKey(incoming))) {
+          ObjectExtensions.TrySetMember(incoming, this.Model.PrimaryKeyField, key);
+        }
         return key;
       }
-      key = this.Model.GetPrimaryKey(existing);
+      key = this.Model.GetPrimaryKey(incoming);
       if (!this.Model.IsKeySet(key)) {
         throw new InvalidOperationException(
           "Can't update this item: neither it nor the stored item has a value for the primary key '"
           + this.Model.PrimaryKeyField + "'.");
       }
-      ObjectExtensions.TrySetMember(incoming, this.Model.PrimaryKeyField, key);
       return key;
     }
 
     public int AddRange(List<T> items) {
       if (items == null) throw new ArgumentNullException("items");
       if (items.Count == 0) return 0;
-      int affected = this.Model.BulkInsert(items);
-      this.Reload();
+      int affected;
+      T[] snapshot;
+      lock (_sync) {
+        affected = this.Model.BulkInsert(items);
+        // The rows got their keys in the database; read them back.
+        snapshot = LoadFromTable();
+      }
+      Raise(this.Loaded, default(T), snapshot);
       Raise(this.Changed, default(T), null);
       return affected;
     }
@@ -189,20 +212,21 @@ namespace Biggy {
     }
 
     /// <summary>
-    /// Removes the stored item equal to this one from the table and from memory.
+    /// Removes the stored item equal to this one - or, failing that, the stored
+    /// item with the same primary key - from the table and from memory.
     /// Returns false, changing nothing, when there is no such item.
     /// </summary>
     public bool Remove(T item) {
       T existing;
       lock (_sync) {
-        if (!_index.Contains(item)) {
+        var position = _index.Contains(item) ? _items.IndexOf(item) : IndexOfKey(this.Model.GetPrimaryKey(item));
+        if (position < 0) {
           return false;
         }
-        var position = _items.IndexOf(item);
         existing = _items[position];
         // Delete by the STORED item's key; the argument may be a keyless equal.
         var key = this.Model.GetPrimaryKey(existing);
-        if (!this.Model.IsKeySet(key)) {
+        if (!DBTable.HasKeyValue(key)) {
           throw new InvalidOperationException(
             "Can't remove this item: it has no value for the primary key '" + this.Model.PrimaryKeyField + "'.");
         }
@@ -214,6 +238,20 @@ namespace Biggy {
       Raise(this.ItemRemoved, existing, null);
       Raise(this.Changed, existing, null);
       return true;
+    }
+
+    // Caller holds _sync. For types that do not override Equals, an item built
+    // by the caller never equals the stored one; its key still identifies it.
+    int IndexOfKey(object key) {
+      if (!this.Model.IsKeySet(key)) {
+        return -1;
+      }
+      for (var i = 0; i < _items.Count; i++) {
+        if (Equals(key, this.Model.GetPrimaryKey(_items[i]))) {
+          return i;
+        }
+      }
+      return -1;
     }
 
     public IEnumerator<T> GetEnumerator() {

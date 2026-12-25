@@ -10,8 +10,10 @@ and **performance**. This document lists what was found, how it was confirmed,
 and the plan to address it. Status boxes are updated as work lands.
 
 **Status:** Phases 0–4 are done, plus the Npgsql upgrade from Phase 5. The
-harness went from 36 tests to **166, all passing**, and the integration suite
-from **9/60 to 60/60** on both databases. What is still open, and why, is in
+harness went from 36 tests to **201, all passing**, and the integration suite
+from **9/60 to 64/64** on both databases. An independent review of the changes
+then found further defects; those are fixed too (see
+[Review of the fixes](#review-of-the-fixes)). What is still open, and why, is in
 [Phase 5](#phase-5--open-needs-a-decision-or-a-windows-build).
 
 ---
@@ -246,7 +248,11 @@ Fixes that change what existing calling code sees:
 | Change | Before |
 |---|---|
 | `Delete(null)` throws `ArgumentNullException` (use `DeleteWhere` to delete by condition) | Deleted every row |
-| `Insert` / `Update` throw `ArgumentException` for a property name that is not a plain identifier | Name was pasted into the SQL |
+| `Insert` / `Update` throw `InvalidOperationException` for a property name that is not an identifier. Plain names, `[bracketed]` and `"quoted"` names are accepted | Name was pasted into the SQL |
+| `Update` writes `NULL` for every member that is null. An object loaded with only some columns, or bound from a form that posts only some fields, now blanks the rest — pass an object holding just the fields to change | Null members were skipped, so a column could never be set to `NULL` |
+| On a table with a database-generated key, `Save` treats a numeric key of `0` (and `Guid.Empty`, `""`) as "not saved yet" and inserts. `Update`, and `MassiveList` for items it already holds, still go by the key as it is | `Save` issued an `UPDATE` for every object that had a key property, so new objects were never inserted |
+| `Count(table, where)` adds `WHERE` when the text does not start with it. Text that is not a condition (a table alias, a hint) no longer works there | The text was appended as it stood |
+| A decimal or floating-point column value with a fractional part is not converted into an integer property (`InvalidCastException`) | Threw for any decimal |
 | `Update(o, null)` throws; `Update<T>` throws if the item's key is unset | Sent an `UPDATE` with a null key, which matched no row and reported nothing |
 | `BiggyList` / `BiggyDB` throw `ArgumentException` for a db name containing a path | Wrote outside the data directory |
 | `MassiveList.Remove` / `BiggyList.Remove` return `false` and raise no events for an item that is not in the list | Raised `ItemRemoved` anyway |
@@ -254,6 +260,39 @@ Fixes that change what existing calling code sees:
 | `new BiggyDB().Clowns` and `.Dogs` are different lists | Same list |
 | `BulkInsert` is all-or-nothing | Rows before a failing batch stayed |
 | Enumerating a list gives a snapshot | Could throw if the list changed mid-loop |
+| `new BiggyList<T>()` outside `bin\Debug` / `bin\Release` keeps its file in `<working dir>\Data` | `<working dir>\current`. A file there is still read when `Data` has none; the next save goes to `Data` |
+| `inMemory: true` never reads or writes a file | Loaded an existing file, and `Save()` still wrote it |
+| `MassiveList.Remove` of an item the list does not hold (by `Equals` or by key) leaves the table alone | Deleted the row with that key |
+| `ToJSON()` writes ISO 8601 dates; `FromJSON<object>()` returns a `JObject` | `\/Date(…)\/` and a dictionary (`JavaScriptSerializer`) |
+
+### Review of the fixes
+
+After Phases 0–4 a second reviewer, working only from the diff, was asked to
+find defects in the new code. It ran the same probe against the old and new
+sources, so a "regression" below is one it reproduced. All of these are fixed
+and covered by 35 new tests. 24 of those fail on the code before the fix; the
+rest guard races that do not show up on every run:
+
+| Found | Fix |
+|---|---|
+| Two overlapping `Save` calls could finish in the wrong order and leave an older state on disk (17 of 300 rounds with 8 threads) | Each save takes a numbered snapshot; a writer never replaces a newer one |
+| `SaveAsync` saved the list as it was when the write ran, not when it was called | The snapshot is taken at the call |
+| `MassiveList.Reload` / `AddRange` and `BiggyList.Reload` read their source outside the lock, so a concurrent change could vanish from memory or a saved item from disk | The read and the swap happen under the same lock as writers |
+| `Loaded` handlers were handed the live list | They get a snapshot |
+| Column-name validation rejected `[Order]` and `"FirstName"`, the only way to write a reserved-word or case-sensitive column | Delimited names are accepted; they cannot contain their own delimiter |
+| A dynamic finder on a column whose name starts with "where" (`WhereFound`) produced broken SQL | The keyword is recognised only as a whole word |
+| A row stored under key `0` could not be updated or removed | Explicit updates and stored items go by the key they carry |
+| PostgreSQL: a `Guid` compared with a `text` column failed (`text = uuid`) | Guids are sent untyped, so the server uses the column's type — `uuid` and `text` both work |
+| `MassiveList` upsert updated the wrong row when the new item equalled a stored one but carried a different key | The stored item's key decides the row |
+| `BulkInsert` paired values with columns by position, so records listing the same members in a different order were stored crossed over | Paired by name; records with different members are refused |
+| A subclass building its own connection in `CreateConnection` was refused without a connection string | Only refused when the connection has nothing to connect with |
+| `BiggyDB` kept failing after a corrupt file was repaired | A failed load is not remembered |
+| Two list instances saving the same new file at once: one could fail with "already exists" | Falls back to replacing the file |
+| Mapper: enum from a `decimal` column threw; `2.5 → int` rounded silently; `varbinary → string` produced `"System.Byte[]"`; a type with a static property or an indexer could not be mapped at all | Handled; the lossy conversions throw |
+
+Left as they are, on purpose: `DeleteWhere` with a blank condition deletes
+every row (as an empty one always did), and `DateTime` ↔ `DateTimeOffset`
+columns are not converted into each other.
 
 ---
 
@@ -266,3 +305,4 @@ Fixes that change what existing calling code sees:
 | 2026-12-25 | Phases 1–3 (JSON store): `BiggyList` suite 37/37 (21 of the new tests fail on the old code). 166 tests in total. Benchmarks recorded. |
 | 2026-12-25 | Phase 4: sample apps hardened, Newtonsoft.Json 13.0.4, README. Samples compile-checked for net45; not run. |
 | 2026-12-25 | CI added and green on the branch. Npgsql 4.0.17: net45 compile + 60/60 integration with that driver. |
+| 2026-12-25 | Independent review of the fixes: 14 defects found and fixed, 35 tests added (24 of them fail on the code before the fix; the rest are stress guards). 201 tests, 64/64 integration on both databases and with Npgsql 4.0.17. |

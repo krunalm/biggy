@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Dynamic;
 using System.Linq;
 using Biggy;
 using Biggy.Massive;
@@ -19,6 +20,10 @@ namespace Biggy.Integration.Tests {
     protected abstract DBTable NewTable(string table, string pk);
     protected abstract string CreateTransactionsSql(string table);
     protected abstract string CreateGadgetsSql(string table);
+    // A table whose key the caller assigns (not database-generated).
+    protected abstract DBTable NewKeyedTable(string table, string pk);
+    // The provider's way of delimiting a reserved word used as a column name.
+    protected abstract string Quote(string name);
 
     protected readonly string Table;
     protected readonly string GadgetTable;
@@ -77,6 +82,56 @@ namespace Biggy.Integration.Tests {
     static object Field(object expando, string name) {
       var d = (IDictionary<string, object>)expando;
       return d.First(kv => kv.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+    }
+
+    // ---------- keys and column names that are not the common case ----------
+
+    [SkippableFact]
+    public void A_guid_key_kept_in_a_text_column_can_be_inserted_found_updated_and_deleted() {
+      RequireDatabase();
+      var name = "gk_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+      var table = NewKeyedTable(name, "id");
+      table.Execute("CREATE TABLE " + name + " (id varchar(40) PRIMARY KEY NOT NULL, name varchar(50) NULL)");
+      try {
+        var key = Guid.NewGuid();
+        table.Insert(new { id = key, name = "a" });
+
+        Assert.Equal(1, table.Update(new { name = "b" }, key));
+        var found = table.All(where: "id = @0", args: key).Single();
+        Assert.Equal("b", Field(found, "name"));
+        Assert.Equal(1, table.Delete(key));
+        Assert.Equal(0, table.Count());
+      } finally {
+        table.Execute("DROP TABLE " + name);
+      }
+    }
+
+    [SkippableFact]
+    public void Reserved_word_columns_and_columns_named_like_keywords_work() {
+      RequireDatabase();
+      var name = "rw_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+      var order = Quote("Order");
+      var table = NewKeyedTable(name, "id");
+      table.Execute("CREATE TABLE " + name + " (id int PRIMARY KEY NOT NULL, " + order + " int NULL, WhereFound varchar(20) NULL)");
+      try {
+        IDictionary<string, object> row = new ExpandoObject();
+        row["id"] = 1;
+        row[order] = 1;
+        row["WhereFound"] = "x";
+        table.Insert(row);
+
+        IDictionary<string, object> change = new ExpandoObject();
+        change[order] = 7;
+        Assert.Equal(1, table.Update(change, 1));
+
+        dynamic finder = table;
+        var first = finder.First(WhereFound: "x");
+        Assert.Equal(7, Convert.ToInt32(Field(first, "Order")));
+        Assert.Equal(1, Enumerable.Count(finder.FindBy(WhereFound: "x")));
+        Assert.Equal(1, table.Count(name, "WhereFound = @0", "x"));
+      } finally {
+        table.Execute("DROP TABLE " + name);
+      }
     }
 
     // ---------- inserts ----------
@@ -496,6 +551,12 @@ namespace Biggy.Integration.Tests {
     protected override DBTable NewTable(string table, string pk) {
       return new SqlServerTable(ConnectionString, table, pk);
     }
+    protected override DBTable NewKeyedTable(string table, string pk) {
+      return new SqlServerTable(ConnectionString, table, pk, pkIsIdentityColumn: false);
+    }
+    protected override string Quote(string name) {
+      return "[" + name + "]";
+    }
     protected override string CreateTransactionsSql(string table) {
       return "CREATE TABLE " + table + " (TransactionId int IDENTITY(1,1) PRIMARY KEY NOT NULL, "
         + "Amount money NOT NULL, Comment nvarchar(max) NULL, Identifier nvarchar(200) NULL)";
@@ -512,6 +573,12 @@ namespace Biggy.Integration.Tests {
     }
     protected override DBTable NewTable(string table, string pk) {
       return new PostgresTable(ConnectionString, table, pk);
+    }
+    protected override DBTable NewKeyedTable(string table, string pk) {
+      return new PostgresTable(ConnectionString, table, pk, pkIsIdentityColumn: false);
+    }
+    protected override string Quote(string name) {
+      return "\"" + name + "\"";
     }
     protected override string CreateTransactionsSql(string table) {
       return "CREATE TABLE " + table + " (transactionid serial PRIMARY KEY, "

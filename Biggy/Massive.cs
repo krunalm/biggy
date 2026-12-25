@@ -31,9 +31,12 @@ namespace Biggy.Massive
     readonly string _connectionStringName;
 
     // Column names come from object property names / dictionary keys, which may
-    // originate outside the program (e.g. a posted form), so only plain
-    // identifiers are allowed through to SQL text.
-    static readonly Regex _columnName = new Regex(@"^[\p{L}_][\p{L}\p{Nd}_]*$", RegexOptions.CultureInvariant);
+    // originate outside the program (e.g. a posted form), so only identifiers
+    // are allowed through to SQL text: a plain name, or one delimited as
+    // [name] or "name" (for reserved words and case-sensitive columns). A
+    // delimited name cannot contain its own delimiter, so it cannot end early.
+    static readonly Regex _columnName = new Regex(
+      @"^(?:[\p{L}_][\p{L}\p{Nd}_]*|\[[^\[\]]+\]|""[^""]+"")$", RegexOptions.CultureInvariant);
 
     public static DBTable Open(string connectionStringName) {
       dynamic dm = new DBTable(connectionStringName);
@@ -104,6 +107,21 @@ namespace Biggy.Massive
       return true;
     }
 
+    // True when a key carries any value at all. Weaker than IsKeySet: it lets
+    // 0 through, for a row that really is stored under key 0.
+    internal static bool HasKeyValue(object key) {
+      return key != null && !(key is DBNull) && !(key is string && ((string)key).Length == 0);
+    }
+
+    // True when sql begins with the keyword itself - "where x = 1" but not a
+    // condition on a column that merely starts with it, like "WhereFound = 1".
+    static bool StartsWithKeyword(string sql, string keyword) {
+      if (!sql.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) return false;
+      if (sql.Length == keyword.Length) return true;
+      var next = sql[keyword.Length];
+      return !char.IsLetterOrDigit(next) && next != '_';
+    }
+
     static bool IsNumeric(object value) {
       switch (Type.GetTypeCode(value.GetType())) {
         case TypeCode.Byte:
@@ -133,13 +151,14 @@ namespace Biggy.Massive
     }
 
     /// <summary>
-    /// Throws unless the name is a plain identifier. Called for every column
-    /// name taken from an object before it is written into a statement.
+    /// Throws unless the name is an identifier (plain, [bracketed] or
+    /// "quoted"). Called for every column name taken from an object before it
+    /// is written into a statement.
     /// </summary>
     protected virtual void EnsureColumnName(string name) {
       if (name == null || !_columnName.IsMatch(name)) {
         throw new InvalidOperationException(
-          "'" + name + "' is not a valid column name. Column names may contain only letters, digits and underscores.");
+          "'" + name + "' is not a valid column name. Use letters, digits and underscores, or delimit the name as [name] or \"name\".");
       }
     }
 
@@ -238,12 +257,15 @@ namespace Biggy.Massive
     /// Returns an OpenConnection
     /// </summary>
     public virtual DbConnection OpenConnection() {
-      if (string.IsNullOrEmpty(this.ConnectionString)) {
+      var result = CreateConnection();
+      // A subclass may build its connection some other way, so only complain
+      // when the connection really has nothing to connect with.
+      if (string.IsNullOrEmpty(this.ConnectionString) && string.IsNullOrEmpty(result.ConnectionString)) {
+        result.Dispose();
         throw new InvalidOperationException(
           "No connection string is available for '" + _connectionStringName + "'. Pass the name of a "
           + "connection string from the application's configuration file, or a literal connection string.");
       }
-      var result = CreateConnection();
       try {
         result.Open();
       } catch {
@@ -351,11 +373,11 @@ namespace Biggy.Massive
       var sql = new StringBuilder();
       if (!string.IsNullOrWhiteSpace(where)) {
         var clause = where.Trim();
-        sql.Append(clause.StartsWith("where", StringComparison.OrdinalIgnoreCase) ? " " : " WHERE ").Append(clause);
+        sql.Append(StartsWithKeyword(clause, "where") ? " " : " WHERE ").Append(clause);
       }
       if (!string.IsNullOrWhiteSpace(orderBy)) {
         var clause = orderBy.Trim();
-        sql.Append(clause.StartsWith("order by", StringComparison.OrdinalIgnoreCase) ? " " : " ORDER BY ").Append(clause);
+        sql.Append(StartsWithKeyword(clause, "order by") ? " " : " ORDER BY ").Append(clause);
       }
       // The result is later passed through string.Format.
       return sql.ToString().Replace("{", "{{").Replace("}", "}}");
@@ -475,6 +497,8 @@ namespace Biggy.Massive
       var sqlStub = string.Format("INSERT INTO {0} ({1}) VALUES ", TableName, string.Join(",", fieldNames));
       var sbSql = new StringBuilder(sqlStub);
       var dbCommand = CreateCommand("", null);
+      var values = new object[fieldNames.Count];
+      const string differentShape = "Every record in a bulk insert must have the same set of properties.";
 
       foreach (var item in newRecords) {
         // Things explode if you exceed the param limit for SQL Server:
@@ -488,20 +512,44 @@ namespace Biggy.Massive
           dbCommand = CreateCommand("", null);
         }
 
-        // Make a whole record to insert (we are inserting like this - (@0,@1,@2), (@3,@4,@5), (etc, etc, etc) . . .
-        sbSql.Append(rowValueCounter == 0 ? "(" : ",(");
+        // Line this record's values up with the column list. Records of one
+        // type list their members in the same order, so that is the fast path;
+        // anything else (expandos, dictionaries) is matched up by name.
         int fieldCounter = 0;
+        bool sameOrder = true;
         foreach (var field in ObjectExtensions.Members(item)) {
           // Can't insert against an Identity field:
           if (PkIsIdentityColumn && IsPrimaryKeyColumn(field.Key)) continue;
-          if (fieldCounter > 0) sbSql.Append(',');
-          sbSql.Append('@').Append(paramCounter);
-          AddParameter(dbCommand, field.Value);
-          paramCounter++;
+          if (fieldCounter < fieldNames.Count
+              && string.Equals(field.Key, fieldNames[fieldCounter], StringComparison.OrdinalIgnoreCase)) {
+            values[fieldCounter] = field.Value;
+          } else {
+            sameOrder = false;
+          }
           fieldCounter++;
         }
         if (fieldCounter != fieldNames.Count) {
-          throw new InvalidOperationException("Every record in a bulk insert must have the same set of properties.");
+          throw new InvalidOperationException(differentShape);
+        }
+        if (!sameOrder) {
+          var byName = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+          foreach (var field in ObjectExtensions.Members(item)) {
+            byName[field.Key] = field.Value;
+          }
+          for (int i = 0; i < fieldNames.Count; i++) {
+            if (!byName.TryGetValue(fieldNames[i], out values[i])) {
+              throw new InvalidOperationException(differentShape);
+            }
+          }
+        }
+
+        // Make a whole record to insert (we are inserting like this - (@0,@1,@2), (@3,@4,@5), (etc, etc, etc) . . .
+        sbSql.Append(rowValueCounter == 0 ? "(" : ",(");
+        for (int i = 0; i < values.Length; i++) {
+          if (i > 0) sbSql.Append(',');
+          sbSql.Append('@').Append(paramCounter);
+          AddParameter(dbCommand, values[i]);
+          paramCounter++;
         }
         sbSql.Append(')');
         rowValueCounter++;
@@ -552,7 +600,7 @@ namespace Biggy.Massive
         args = new object[] { key };
       }
       else if (!string.IsNullOrWhiteSpace(where)) {
-        sql += where.Trim().StartsWith("where", StringComparison.OrdinalIgnoreCase) ? where : "WHERE " + where;
+        sql += StartsWithKeyword(where.Trim(), "where") ? where : "WHERE " + where;
       }
       return CreateCommand(sql, null, args);
     }
@@ -678,7 +726,9 @@ namespace Biggy.Massive
     public virtual int Update<T>(T o)
     {
       var key = GetPrimaryKey(o);
-      if (!IsKeySet(key))
+      // An explicit update goes by whatever key the object carries (0 included);
+      // only an object with no key value at all cannot be located.
+      if (!HasKeyValue(key))
       {
         throw new InvalidOperationException("No Primary Key Specified - Can't parse unique record to update");
       }
@@ -760,7 +810,7 @@ namespace Biggy.Massive
     static string BuildWhereClause(string where) {
       if (string.IsNullOrWhiteSpace(where)) return "";
       var clause = where.Trim();
-      return (clause.StartsWith("where", StringComparison.OrdinalIgnoreCase) ? " " : " WHERE ") + clause;
+      return (StartsWithKeyword(clause, "where") ? " " : " WHERE ") + clause;
     }
 
     /// <summary>

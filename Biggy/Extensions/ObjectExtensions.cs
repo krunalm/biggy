@@ -22,7 +22,10 @@ namespace Biggy.Extensions {
       new ConcurrentDictionary<Type, PropertyInfo[]>();
 
     static PropertyInfo[] GetCachedProperties(Type type) {
-      return _propertyCache.GetOrAdd(type, t => t.GetProperties());
+      // Instance properties only: a static property or an indexer is not a
+      // column, and neither can be read off an instance by name.
+      return _propertyCache.GetOrAdd(type, t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.GetIndexParameters().Length == 0).ToArray());
     }
 
     // Compiled getter/setter delegates that replace the reflective PropertyInfo.
@@ -109,7 +112,11 @@ namespace Biggy.Extensions {
       if (target.IsInstanceOfType(value)) return value;
       if (target.IsEnum) {
         var name = value as string;
-        return name != null ? Enum.Parse(target, name, true) : Enum.ToObject(target, value);
+        if (name != null) return Enum.Parse(target, name, true);
+        // Enum.ToObject takes integers only; a numeric/decimal column is common.
+        return IsFractional(value)
+          ? Enum.ToObject(target, decimal.ToInt64(WholeNumber(value, target)))
+          : Enum.ToObject(target, value);
       }
       if (target == typeof(Guid)) {
         var text = value as string;
@@ -119,12 +126,49 @@ namespace Biggy.Extensions {
         return value;
       }
       if (target == typeof(string)) {
+        // Binary data has no meaningful text form; let the setter report it.
+        if (value is byte[]) return value;
         return Convert.ToString(value, CultureInfo.InvariantCulture);
       }
       if (value is IConvertible && typeof(IConvertible).IsAssignableFrom(target)) {
+        // A decimal such as an identity read back as numeric(18,0) converts to
+        // an integer property; one with a fraction would be silently rounded.
+        if (IsFractional(value) && IsIntegral(target)) {
+          value = WholeNumber(value, target);
+        }
         return Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
       }
       return value;
+    }
+
+    static bool IsFractional(object value) {
+      return value is decimal || value is double || value is float;
+    }
+
+    static bool IsIntegral(Type type) {
+      switch (Type.GetTypeCode(type)) {
+        case TypeCode.Byte:
+        case TypeCode.SByte:
+        case TypeCode.Int16:
+        case TypeCode.UInt16:
+        case TypeCode.Int32:
+        case TypeCode.UInt32:
+        case TypeCode.Int64:
+        case TypeCode.UInt64:
+          return true;
+        default:
+          return false;
+      }
+    }
+
+    static decimal WholeNumber(object value, Type target) {
+      var number = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+      if (number != decimal.Truncate(number)) {
+        throw new InvalidCastException(
+          "Cannot convert " + Convert.ToString(value, CultureInfo.InvariantCulture) + " to " + target.Name
+          + " without losing its fractional part.");
+      }
+      return number;
     }
 
     // Writes one value into property p of item: database NULLs become null (or

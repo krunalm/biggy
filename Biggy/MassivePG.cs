@@ -46,13 +46,16 @@ namespace Biggy.Massive {
       return insertSql + " RETURNING " + this.PrimaryKeyField;
     }
 
-    // PostgreSQL has a real uuid type and will not accept text for it, so Guids
-    // are sent natively instead of as strings.
+    // A Guid may be headed for a uuid column or for a text column that holds
+    // guids. Sent as text PostgreSQL rejects it for uuid, sent as uuid it
+    // rejects it for text - so it goes as an untyped literal and the server
+    // gives it the type of whatever it is compared with or stored in.
     protected override void AddParameter(DbCommand cmd, object value) {
       if (value is Guid) {
-        var p = cmd.CreateParameter();
+        var p = new NpgsqlParameter();
         p.ParameterName = string.Format("@{0}", cmd.Parameters.Count);
-        p.Value = value;
+        p.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Unknown;
+        p.Value = value.ToString();
         cmd.Parameters.Add(p);
       } else {
         base.AddParameter(cmd, value);

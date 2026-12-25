@@ -15,12 +15,16 @@ namespace Biggy.MassiveList.Characterization {
     public int InsertCount = 0;
     public int ReloadCount = 0;
     private int _counter = 0;
+    public Action AfterRead;
 
     public InMemoryDBTable(string primaryKeyName) : base("__none__", "things", primaryKeyName) { }
 
     public override IEnumerable<TT> All<TT>(string where = "", string orderBy = "", int limit = 0, string columns = "*", params object[] args) {
       ReloadCount++;
-      return Store.Cast<TT>().ToList();
+      var rows = Store.Cast<TT>().ToList();
+      // Lets a test act between the read and the list taking the result.
+      if (AfterRead != null) AfterRead();
+      return rows;
     }
 
     public override dynamic Insert(object o) {

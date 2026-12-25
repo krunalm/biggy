@@ -30,8 +30,17 @@ namespace Biggy {
     }
 
     public override bool TryGetMember(GetMemberBinder binder, out object result) {
-      result = _lists.GetOrAdd(binder.Name, name => new Lazy<BiggyList<dynamic>>(
-        () => new BiggyList<dynamic>(dbPath: _dbPath, inMemory: _inMemory, dbName: name))).Value;
+      var list = _lists.GetOrAdd(binder.Name, name => new Lazy<BiggyList<dynamic>>(
+        () => new BiggyList<dynamic>(dbPath: _dbPath, inMemory: _inMemory, dbName: name)));
+      try {
+        result = list.Value;
+      } catch {
+        // A Lazy remembers the exception it threw. Forget this one, so the
+        // collection can be opened once its file is readable again.
+        ((ICollection<KeyValuePair<string, Lazy<BiggyList<dynamic>>>>)_lists)
+          .Remove(new KeyValuePair<string, Lazy<BiggyList<dynamic>>>(binder.Name, list));
+        throw;
+      }
       return true;
     }
 

@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Integration tests for the Massive (DBTable / PGTable / MassiveList) data path
+    against REAL databases. The same contract suite runs once per provider.
+
+    A provider's tests are reported as SKIPPED unless its connection string is
+    supplied through an environment variable:
+
+      BIGGY_TEST_SQLSERVER  e.g. Server=127.0.0.1,1433;Database=biggy_test;User Id=sa;Password=...;
+      BIGGY_TEST_POSTGRES   e.g. Host=127.0.0.1;Database=biggy_test;Username=biggy;Password=...
+
+    Every test class creates (and drops) its own uniquely named table, so the
+    suite is safe to run against a shared scratch database and in parallel.
+    Links the library sources (compiled for net8.0); not part of Biggy.sln.
+    Run: dotnet test
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Biggy.Integration.Tests</RootNamespace>
+    <AssemblyName>Biggy.Integration.Tests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Biggy\MassiveList.cs" Link="Linked\MassiveList.cs" />
+    <Compile Include="..\..\Biggy\Massive.cs" Link="Linked\Massive.cs" />
+    <Compile Include="..\..\Biggy\MassivePG.cs" Link="Linked\MassivePG.cs" />
+    <Compile Include="..\..\Biggy\BiggyEventArgs.cs" Link="Linked\BiggyEventArgs.cs" />
+    <Compile Include="..\..\Biggy\Extensions\ObjectExtensions.cs" Link="Linked\ObjectExtensions.cs" />
+    <Compile Include="..\Shared\InflectorStub.cs" Link="Linked\InflectorStub.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Data.SqlClient" Version="4.8.6" />
+    <PackageReference Include="Npgsql" Version="8.0.3" />
+    <PackageReference Include="System.Configuration.ConfigurationManager" Version="8.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Xunit.SkippableFact" Version="1.4.13" />
+  </ItemGroup>
+
+</Project>

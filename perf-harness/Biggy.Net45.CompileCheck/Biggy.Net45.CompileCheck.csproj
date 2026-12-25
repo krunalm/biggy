@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Compile-only guard for the legacy build. Biggy.sln targets .NET Framework 4.5
+    with non-SDK project files that cannot be built on Linux/CI, so this project
+    links the very same library sources and compiles them against the net45
+    reference assemblies, pinned to C# 5 (the VS2013-era language level) and to
+    the same package versions as Biggy/packages.config.
+
+    If this builds, the library sources are source-compatible with the legacy
+    net45 toolchain. Nothing here is run. Not part of Biggy.sln.
+    Run: dotnet build
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net45</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <OutputType>Library</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <RootNamespace>Biggy</RootNamespace>
+    <AssemblyName>Biggy.Net45.CompileCheck</AssemblyName>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Biggy\**\*.cs" Exclude="..\..\Biggy\obj\**;..\..\Biggy\bin\**" Link="Linked\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Inflector" Version="1.0.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="6.0.1" />
+    <PackageReference Include="Npgsql" Version="2.0.14.3" />
+  </ItemGroup>
+
+</Project>

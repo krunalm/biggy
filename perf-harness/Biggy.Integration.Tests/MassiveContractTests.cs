@@ -42,7 +42,15 @@ namespace Biggy.Integration.Tests {
       admin.Execute("DROP TABLE " + GadgetTable);
     }
 
+    // Without a connection string the tests are skipped, so the suite stays
+    // green on a machine with no databases. CI sets BIGGY_TEST_REQUIRE_DATABASES
+    // so that a lost connection string fails the run instead of quietly
+    // testing nothing.
     void RequireDatabase() {
+      if (!_configured && !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("BIGGY_TEST_REQUIRE_DATABASES"))) {
+        throw new InvalidOperationException(
+          "BIGGY_TEST_REQUIRE_DATABASES is set but no connection string is configured for " + GetType().Name + ".");
+      }
       Skip.If(!_configured, "No connection string configured for this provider.");
     }
 

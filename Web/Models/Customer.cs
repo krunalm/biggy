@@ -19,8 +19,8 @@ namespace Web.Models {
     }
 
     public override bool Equals(object obj) {
-      var c1 = (Customer)obj;
-      return c1.Email == this.Email;
+      var c1 = obj as Customer;
+      return c1 != null && c1.Email == this.Email;
     }
 
     // Consistent with Equals (keyed on Email) for BiggyList's hash index (F4).

@@ -22,7 +22,9 @@ namespace Web
             FilterConfig.RegisterGlobalFilters(GlobalFilters.Filters);
             RouteConfig.RegisterRoutes(RouteTable.Routes);
             BundleConfig.RegisterBundles(BundleTable.Bundles);
-            DB.Load(HttpRuntime.AppDomainAppPath);
+            // Do not advertise the MVC version in response headers.
+            MvcHandler.DisableMvcResponseHeader = true;
+            DbConfig.LoadDb();
         }
     }
 }

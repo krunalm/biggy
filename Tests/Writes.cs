@@ -14,7 +14,6 @@ namespace Tests
 
     BiggyList<Product> _products;
     Product test1;
-    string dbPath;
     bool saveCalled = false;
     bool itemAddedCalled = false;
     

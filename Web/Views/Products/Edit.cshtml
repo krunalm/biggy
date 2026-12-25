@@ -18,8 +18,7 @@
         <div class="form-group">
             @Html.LabelFor(model => model.Sku, new { @class = "control-label col-md-2" })
             <div class="col-md-10">
-                @Html.EditorFor(model => model.Sku)
-                @Html.ValidationMessageFor(model => model.Sku)
+                <p class="form-control-static">@Html.DisplayFor(model => model.Sku)</p>
             </div>
         </div>
 
@@ -42,8 +41,7 @@
         <div class="form-group">
             @Html.LabelFor(model => model.CreatedAt, new { @class = "control-label col-md-2" })
             <div class="col-md-10">
-                @Html.EditorFor(model => model.CreatedAt)
-                @Html.ValidationMessageFor(model => model.CreatedAt)
+                <p class="form-control-static">@Html.DisplayFor(model => model.CreatedAt)</p>
             </div>
         </div>
 

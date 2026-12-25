@@ -15,8 +15,8 @@ namespace Web.Models {
     }
 
     public override bool Equals(object obj) {
-      var p1 = (Product)obj;
-      return this.Sku == p1.Sku;
+      var p1 = obj as Product;
+      return p1 != null && this.Sku == p1.Sku;
     }
 
     // Consistent with Equals (keyed on Sku) for BiggyList's hash index (F4).

@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: biggy
+          POSTGRES_PASSWORD: biggy
+          POSTGRES_DB: biggy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U biggy -d biggy_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Throwaway password for the throwaway service container of this job.
+          MSSQL_SA_PASSWORD: Biggy_Test_1234
+        ports:
+          - 1433:1433
+
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      BIGGY_TEST_POSTGRES: Host=127.0.0.1;Database=biggy_test;Username=biggy;Password=biggy
+      BIGGY_TEST_SQLSERVER: Server=127.0.0.1,1433;Database=biggy_test;User Id=sa;Password=Biggy_Test_1234;
+      # A database the tests are allowed to skip is a database nobody tested:
+      # make a missing connection a failure here instead of a skip.
+      BIGGY_TEST_REQUIRE_DATABASES: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compile library and samples for .NET Framework 4.5 (C# 5)
+        run: |
+          dotnet build perf-harness/Biggy.Net45.CompileCheck
+          dotnet build perf-harness/Biggy.Samples.CompileCheck/Web
+          dotnet build perf-harness/Biggy.Samples.CompileCheck/Tests
+          dotnet build perf-harness/Biggy.Samples.CompileCheck/Tasks
+
+      - name: Unit and characterization tests
+        run: |
+          dotnet test perf-harness/Biggy.Characterization
+          dotnet test perf-harness/Biggy.BiggyList.Characterization
+          dotnet test perf-harness/Biggy.MassiveList.Characterization
+
+      - name: Create the SQL Server test database
+        run: |
+          for i in $(seq 1 60); do
+            if docker exec "${{ job.services.sqlserver.id }}" /opt/mssql-tools18/bin/sqlcmd \
+                 -S localhost -U sa -P "Biggy_Test_1234" -C -b \
+                 -Q "IF DB_ID('biggy_test') IS NULL CREATE DATABASE biggy_test"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready" >&2
+          exit 1
+
+      - name: Integration tests (SQL Server and PostgreSQL)
+        run: dotnet test perf-harness/Biggy.Integration.Tests
+
+      # The net45 library ships with Npgsql 4.0.x, the last line that supports
+      # .NET Framework 4.5. Run the same suite against that driver too.
+      - name: Integration tests with the Npgsql version the net45 library pins
+        run: dotnet test perf-harness/Biggy.Integration.Tests -p:NpgsqlVersion=4.0.17
+
+      - name: Benchmarks still build
+        run: dotnet build -c Release perf-harness/Biggy.Benchmarks

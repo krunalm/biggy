@@ -1,0 +1,30 @@
+<Project>
+  <!--
+    Compile-only guards for the sample projects in Biggy.sln (Web, Tests,
+    Biggy.Tasks). Like Biggy.Net45.CompileCheck, each project here links the
+    real sources and compiles them against the net45 reference assemblies with
+    C# 5 and the package versions the legacy projects pin, so an edit to a
+    sample cannot silently break the Windows-only solution build.
+
+    Nothing here is run, and nothing here is part of Biggy.sln.
+    Run: dotnet build <project folder>
+  -->
+  <PropertyGroup>
+    <TargetFramework>net45</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <OutputType>Library</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- The samples pin old package versions on purpose; see ROADMAP.md, Phase 5. -->
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\Biggy.Net45.CompileCheck\Biggy.Net45.CompileCheck.csproj" />
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Data" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+</Project>

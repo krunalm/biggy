@@ -238,14 +238,17 @@ namespace Biggy {
       return snapshot;
     }
 
-    void Raise(EventHandler handler, T item, List<T> items) {
+    // Event args get their own copy of the items, built only when someone is
+    // listening, so a handler can never reach the list's internal storage.
+    void Raise(EventHandler handler, T item, IEnumerable<T> items) {
       if (handler == null) return;
       var args = new BiggyEventArgs<T>();
       args.Item = item;
       if (items != null) {
-        args.Items = items;
+        args.Items = new List<T>(items);
       }
       handler.Invoke(this, args);
     }
+
   }
 }

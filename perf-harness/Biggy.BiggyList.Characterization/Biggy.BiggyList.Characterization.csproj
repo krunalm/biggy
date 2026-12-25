@@ -19,6 +19,7 @@
   <ItemGroup>
     <Compile Include="..\..\Biggy\BiggyList.cs" Link="Linked\BiggyList.cs" />
     <Compile Include="..\..\Biggy\BiggyEventArgs.cs" Link="Linked\BiggyEventArgs.cs" />
+    <Compile Include="..\..\Biggy\BiggyDB.cs" Link="Linked\BiggyDB.cs" />
     <Compile Include="..\Shared\InflectorStub.cs" Link="Linked\InflectorStub.cs" />
   </ItemGroup>
 

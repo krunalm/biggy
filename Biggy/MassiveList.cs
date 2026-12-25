@@ -4,18 +4,38 @@ using System.Configuration;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Biggy.Extensions;
 using Biggy.Massive;
 
 namespace Biggy {
+
+  /// <summary>
+  /// An in-memory list of T backed by a database table: reads are served from
+  /// memory, every change is written through to the table first.
+  ///
+  /// T must implement GetHashCode consistently with Equals (the same Equals that
+  /// decides whether Add inserts or updates), and must expose the table's
+  /// primary key as a property.
+  ///
+  /// The list itself is safe to share between threads. Enumerating it walks a
+  /// snapshot, so a loop is never disturbed by a concurrent change. The items
+  /// are your objects and are not protected: do not mutate one while another
+  /// thread reads it.
+  /// </summary>
   public class MassiveList<T> : ICollection<T> where T : new(){
 
+    readonly object _sync = new object();
     List<T> _items = null;
     // Membership index kept in sync with _items so Add/Contains are amortized
-    // O(1) instead of O(n) (perf finding F7 - bulk Add was O(n^2)). Relies on T
-    // implementing GetHashCode consistently with Equals (the same Equals that
-    // already drives the upsert semantics below).
+    // O(1) instead of O(n) (perf finding F7 - bulk Add was O(n^2)).
     HashSet<T> _index = null;
+    // Cached copy handed to enumerators; dropped on every change and rebuilt
+    // on the next read, so read-heavy use pays for one copy per change.
+    volatile T[] _snapshot = null;
+
+    [Obsolete("Not used by MassiveList.")]
     public string DbDirectory { get; set; }
+    [Obsolete("Not used by MassiveList.")]
     public bool InMemory { get; set; }
     public string TableName { get; set; }
     public string ConnectionString { get; set; }
@@ -24,28 +44,24 @@ namespace Biggy {
     public event EventHandler ItemRemoved;
     public event EventHandler ItemAdded;
     public event EventHandler Changed;
+    /// <summary>Raised after Reload() (and AddRange, which reloads).</summary>
     public event EventHandler Loaded;
 
 
     public MassiveList(string connectionStringName, string tableName = "guess", string primaryKeyName = "id") {
       // Null-safe so the model can be substituted (e.g. in tests) without a
       // configured connection string; a real model still fails at connect time.
-      var connSetting = ConfigurationManager.ConnectionStrings[connectionStringName];
+      var connSetting = string.IsNullOrEmpty(connectionStringName)
+        ? null
+        : ConfigurationManager.ConnectionStrings[connectionStringName];
       this.ConnectionString = connSetting == null ? null : connSetting.ConnectionString;
       if (tableName!="guess") {
         this.TableName = tableName;
       } else {
-        var thingyType = this.GetType().GenericTypeArguments[0].Name;
-        this.TableName = Inflector.Inflector.Pluralize(thingyType).ToLower();
+        this.TableName = Inflector.Inflector.Pluralize(typeof(T).Name).ToLowerInvariant();
       }
       this.Model = CreateModel(connectionStringName, this.TableName, primaryKeyName);
       this.Reload();
-
-      if (this.Loaded != null) {
-        var args = new BiggyEventArgs<T>();
-        args.Items = _items;
-        this.Loaded.Invoke(this, args);
-      }
     }
 
     // Seam for substituting the data model (e.g. an in-memory DBTable in tests).
@@ -63,106 +79,173 @@ namespace Biggy {
     }
 
     public void Reload() {
-      _items = this.Model.All<T>().ToList();
-      RebuildIndex();
-    }
-
-    // Rebuilds the membership index from the current _items (after load/reload).
-    void RebuildIndex() {
-      _index = _items == null ? new HashSet<T>() : new HashSet<T>(_items);
-    }
-
-    public void Update(T item) {
-      var index = _items.IndexOf(item);
-      if (index > -1) {
-        this.Model.Update(item, this.Model.GetPrimaryKey(item));
-        _items.RemoveAt(index);
-        _items.Insert(index, item);
-        // Swap the stored reference in the index for the new (equal) item.
-        _index.Remove(item);
-        _index.Add(item);
-      } else {
-        this.Model.Insert(item);
-        Add(item);
+      var loaded = this.Model.All<T>().ToList();
+      lock (_sync) {
+        _items = loaded;
+        _index = new HashSet<T>(loaded);
+        _snapshot = null;
       }
+      Raise(this.Loaded, default(T), loaded);
+    }
+
+    /// <summary>
+    /// Replaces the stored item equal to this one (in the table and in memory),
+    /// or inserts it when there is none.
+    /// </summary>
+    public void Update(T item) {
+      lock (_sync) {
+        Upsert(item);
+      }
+      Raise(this.Changed, item, null);
     }
 
     public void Add(T item) {
+      lock (_sync) {
+        Upsert(item);
+      }
+      Raise(this.ItemAdded, item, null);
+      Raise(this.Changed, item, null);
+    }
+
+    // Caller holds _sync. The table is written before memory so a failed
+    // statement leaves the list as it was.
+    void Upsert(T item) {
       if (_index.Contains(item)) {
         //let's not overwrite -- this will be determined by
         //item.Equals()
-        this.Update(item);
+        var position = _items.IndexOf(item);
+        var existing = _items[position];
+        this.Model.Update(item, KeyForStoredItem(item, existing));
+        _items[position] = item;
+        // Swap the stored reference in the index for the new (equal) item.
+        _index.Remove(existing);
+        _index.Add(item);
       } else {
         this.Model.Insert(item);
         _items.Add(item);
         _index.Add(item);
       }
-      if (this.ItemAdded != null) {
-        var args = new BiggyEventArgs<T>();
-        args.Item = item;
-        this.ItemAdded.Invoke(this, args);
+      _snapshot = null;
+    }
+
+    // The key of the row an incoming item replaces. An equal item usually
+    // arrives without a key (it was built by the caller, not loaded), so the
+    // key comes from the item already stored and is carried over to the new one.
+    object KeyForStoredItem(T incoming, T existing) {
+      var key = this.Model.GetPrimaryKey(incoming);
+      if (this.Model.IsKeySet(key)) {
+        return key;
       }
-      if (this.Changed != null) {
-        var args = new BiggyEventArgs<T>();
-        args.Item = item;
-        this.Changed.Invoke(this, args);
+      key = this.Model.GetPrimaryKey(existing);
+      if (!this.Model.IsKeySet(key)) {
+        throw new InvalidOperationException(
+          "Can't update this item: neither it nor the stored item has a value for the primary key '"
+          + this.Model.PrimaryKeyField + "'.");
       }
+      ObjectExtensions.TrySetMember(incoming, this.Model.PrimaryKeyField, key);
+      return key;
     }
 
     public int AddRange(List<T> items) {
-        int affected = this.Model.BulkInsert(items);
-        this.Reload();
-        return affected;
+      if (items == null) throw new ArgumentNullException("items");
+      if (items.Count == 0) return 0;
+      int affected = this.Model.BulkInsert(items);
+      this.Reload();
+      Raise(this.Changed, default(T), null);
+      return affected;
     }
-      
+
+    /// <summary>Removes every item, and every row in the table.</summary>
     public void Clear() {
-      _items.Clear();
-      _index.Clear();
-      this.Model.DeleteWhere("");
-      if (this.Changed != null) {
-        var args = new BiggyEventArgs<T>();
-        this.Changed.Invoke(this, args);
+      lock (_sync) {
+        this.Model.DeleteWhere("");
+        _items.Clear();
+        _index.Clear();
+        _snapshot = null;
       }
+      Raise(this.Changed, default(T), null);
     }
 
     public bool Contains(T item) {
-      return _index.Contains(item);
+      lock (_sync) {
+        return _index.Contains(item);
+      }
     }
 
     public void CopyTo(T[] array, int arrayIndex) {
-      _items.CopyTo(array, arrayIndex);
+      Snapshot().CopyTo(array, arrayIndex);
     }
 
     public int Count {
-      get { return _items.Count; }
+      get {
+        lock (_sync) {
+          return _items.Count;
+        }
+      }
     }
 
     public bool IsReadOnly {
       get { return false; }
     }
 
+    /// <summary>
+    /// Removes the stored item equal to this one from the table and from memory.
+    /// Returns false, changing nothing, when there is no such item.
+    /// </summary>
     public bool Remove(T item) {
-      this.Model.Delete(this.Model.GetPrimaryKey(item));
-      if (this.ItemRemoved != null) {
-        var args = new BiggyEventArgs<T>();
-        args.Item = item;
-        this.ItemRemoved.Invoke(this, args);
+      T existing;
+      lock (_sync) {
+        if (!_index.Contains(item)) {
+          return false;
+        }
+        var position = _items.IndexOf(item);
+        existing = _items[position];
+        // Delete by the STORED item's key; the argument may be a keyless equal.
+        var key = this.Model.GetPrimaryKey(existing);
+        if (!this.Model.IsKeySet(key)) {
+          throw new InvalidOperationException(
+            "Can't remove this item: it has no value for the primary key '" + this.Model.PrimaryKeyField + "'.");
+        }
+        this.Model.Delete(key);
+        _items.RemoveAt(position);
+        _index.Remove(existing);
+        _snapshot = null;
       }
-      if (this.Changed != null) {
-        var args = new BiggyEventArgs<T>();
-        args.Item = item;
-        this.Changed.Invoke(this, args);
-      }
-      _index.Remove(item);
-      return _items.Remove(item);
+      Raise(this.ItemRemoved, existing, null);
+      Raise(this.Changed, existing, null);
+      return true;
     }
 
     public IEnumerator<T> GetEnumerator() {
-      return _items.GetEnumerator();
+      return ((IEnumerable<T>)Snapshot()).GetEnumerator();
     }
 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() {
-      return _items.GetEnumerator();
+      return Snapshot().GetEnumerator();
+    }
+
+    T[] Snapshot() {
+      var snapshot = _snapshot;
+      if (snapshot == null) {
+        lock (_sync) {
+          snapshot = _snapshot;
+          if (snapshot == null) {
+            snapshot = _items.ToArray();
+            _snapshot = snapshot;
+          }
+        }
+      }
+      return snapshot;
+    }
+
+    void Raise(EventHandler handler, T item, List<T> items) {
+      if (handler == null) return;
+      var args = new BiggyEventArgs<T>();
+      args.Item = item;
+      if (items != null) {
+        args.Items = items;
+      }
+      handler.Invoke(this, args);
     }
   }
 }

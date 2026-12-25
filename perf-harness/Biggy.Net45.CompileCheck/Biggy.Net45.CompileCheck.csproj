@@ -40,7 +40,7 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Inflector" Version="1.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="Npgsql" Version="2.0.14.3" />
+    <PackageReference Include="Npgsql" Version="4.0.17" />
   </ItemGroup>
 
 </Project>

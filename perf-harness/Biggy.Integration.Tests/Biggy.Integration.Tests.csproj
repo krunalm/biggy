@@ -17,6 +17,15 @@
   -->
 
   <PropertyGroup>
+    <!--
+      The suite normally runs on a current Npgsql. The net45 library is pinned
+      to the 4.0 line (the last one that supports .NET Framework 4.5); to run
+      the same tests against that line:  dotnet test -p:NpgsqlVersion=4.0.17
+    -->
+    <NpgsqlVersion Condition="'$(NpgsqlVersion)' == ''">8.0.3</NpgsqlVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -36,7 +45,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.Data.SqlClient" Version="4.8.6" />
-    <PackageReference Include="Npgsql" Version="8.0.3" />
+    <PackageReference Include="Npgsql" Version="$(NpgsqlVersion)" />
     <PackageReference Include="System.Configuration.ConfigurationManager" Version="8.0.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />

@@ -81,5 +81,10 @@ jobs:
       - name: Integration tests (SQL Server and PostgreSQL)
         run: dotnet test perf-harness/Biggy.Integration.Tests
 
+      # The net45 library ships with Npgsql 4.0.x, the last line that supports
+      # .NET Framework 4.5. Run the same suite against that driver too.
+      - name: Integration tests with the Npgsql version the net45 library pins
+        run: dotnet test perf-harness/Biggy.Integration.Tests -p:NpgsqlVersion=4.0.17
+
       - name: Benchmarks still build
         run: dotnet build -c Release perf-harness/Biggy.Benchmarks

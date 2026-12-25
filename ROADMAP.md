@@ -9,6 +9,11 @@ Four audits were run: **code review**, **bugs / data integrity**, **security**,
 and **performance**. This document lists what was found, how it was confirmed,
 and the plan to address it. Status boxes are updated as work lands.
 
+**Status:** Phases 0–4 are done, plus the Npgsql upgrade from Phase 5. The
+harness went from 36 tests to **166, all passing**, and the integration suite
+from **9/60 to 60/60** on both databases. What is still open, and why, is in
+[Phase 5](#phase-5--open-needs-a-decision-or-a-windows-build).
+
 ---
 
 ## 1. How findings were verified
@@ -31,6 +36,11 @@ suite failed **51 of 60** tests on unmodified code — 29 of 30 on PostgreSQL an
 Not verifiable here: the `Web` sample (needs IIS/System.Web) and the legacy
 `Tests` project (needs the Windows toolchain). Findings for those are from code
 review and are marked *(review)*.
+
+Added while fixing: `perf-harness/Biggy.Samples.CompileCheck` compiles `Web`,
+`Tests` and `Biggy.Tasks` against net45 / C# 5 too, so edits to the samples are
+at least known to build. They are still **not run**: nothing here has executed
+the web sample in IIS or the solution in Visual Studio.
 
 ---
 
@@ -145,68 +155,105 @@ accessors, and O(1) membership indexes. These are the remaining items.
 ## 4. Roadmap
 
 Ordered so that each phase is safe to ship on its own. Every library change must
-keep all harness suites green on **both** databases and keep
-`Biggy.Net45.CompileCheck` building.
+keep all harness suites green on **both** databases and keep the net45 compile
+checks building. CI enforces this on every push and pull request.
 
-### Phase 0 — Safety net
-- [ ] Integration suite against real SQL Server and PostgreSQL (`Biggy.Integration.Tests`).
-- [ ] net45 / C# 5 compile check (`Biggy.Net45.CompileCheck`).
-- [ ] CI workflow running all suites with both databases as services (INF-01).
+### Phase 0 — Safety net ✅
+- [x] Integration suite against real SQL Server and PostgreSQL (`Biggy.Integration.Tests`).
+- [x] net45 / C# 5 compile check (`Biggy.Net45.CompileCheck`), later extended to the samples (`Biggy.Samples.CompileCheck`).
+- [x] CI workflow running all suites with both databases as services (INF-01) — `.github/workflows/ci.yml`. A missing database connection fails the run rather than skipping the tests.
 
-### Phase 1 — Stop data loss and injection
-- [ ] BUG-01 `Delete` refuses a null key; "delete everything" becomes an explicit call.
-- [ ] BUG-02 / PERF-02 single-statement insert that returns the identity (SQL Server).
-- [ ] BUG-03 PostgreSQL: `RETURNING` insert, provider-neutral row limiting, `Count`.
-- [ ] BUG-04 `BiggyDB` keeps one list per collection name.
-- [ ] SEC-01 column names validated before they reach SQL.
-- [ ] SEC-02 `dbName` validated as a plain file name.
-- [ ] BUG-11 / BUG-12 atomic, UTF-8 `Save` and `SaveAsync`.
+### Phase 1 — Stop data loss and injection ✅
+- [x] BUG-01 `Delete(null)` throws; `MassiveList.Remove` deletes by the stored item's key and refuses an item with no key. Deleting everything is `DeleteWhere("")`.
+- [x] BUG-02 / PERF-02 single-statement insert that returns the identity (SQL Server).
+- [x] BUG-03 PostgreSQL: `RETURNING` insert, `LIMIT`, `Count`.
+- [x] BUG-04 `BiggyDB` keeps one list per collection name.
+- [x] SEC-01 column names validated before they reach SQL.
+- [x] SEC-02 `dbName` validated as a plain file name.
+- [x] BUG-11 / BUG-12 atomic, UTF-8 `Save`; `SaveAsync` writes the same way and no longer leaves stale bytes.
 
-### Phase 2 — Correctness
-- [ ] BUG-05 / BUG-15 `NULL` handling and type conversion in typed reads.
-- [ ] BUG-06 / BUG-07 `MassiveList` upsert, update and remove use the stored item's key; no double insert.
-- [ ] BUG-08 case-insensitive primary-key resolution everywhere.
-- [ ] BUG-09 `Save` inserts objects whose identity key is unset.
-- [ ] BUG-10 / PERF-03 `BulkInsert` in one transaction; empty list is a no-op.
-- [ ] BUG-13 thread-safe `BiggyList` and `MassiveList`.
-- [ ] BUG-14 `All()` clause assembly.
-- [ ] BUG-16 `Update` can write `NULL`.
-- [ ] BUG-17 duplicate column names in dynamic reads.
-- [ ] BUG-18 native `Guid` parameters on PostgreSQL.
-- [ ] BUG-19 validation helpers.
-- [ ] BUG-20 / BUG-21 / BUG-22 data directory, empty file, `InMemory`, default naming.
-- [ ] BUG-23 dispose commands and readers.
-- [ ] BUG-24 event ordering; `MassiveList.Clear` ordering.
-- [ ] CQ-01 accept a literal connection string.
+### Phase 2 — Correctness ✅
+- [x] BUG-05 / BUG-15 `NULL` handling and type conversion in typed reads.
+- [x] BUG-06 / BUG-07 `MassiveList` upsert, update and remove use the stored item's key; no double insert.
+- [x] BUG-08 case-insensitive primary-key resolution everywhere.
+- [x] BUG-09 `Save` inserts objects whose identity key is unset.
+- [x] BUG-10 / PERF-03 `BulkInsert` in one transaction; empty list is a no-op.
+- [x] BUG-13 thread-safe `BiggyList` and `MassiveList` (lock + snapshot enumeration).
+- [x] BUG-14 `All()` clause assembly.
+- [x] BUG-16 `Update` can write `NULL`.
+- [x] BUG-17 duplicate column names in dynamic reads.
+- [x] BUG-18 native `Guid` parameters on PostgreSQL.
+- [x] BUG-19 validation helpers.
+- [x] BUG-20 / BUG-21 / BUG-22 data directory, empty file, `InMemory`, default naming.
+- [x] BUG-23 dispose commands and readers.
+- [x] BUG-24 event ordering; `MassiveList.Clear` ordering.
+- [x] CQ-01 accept a literal connection string.
 
-### Phase 3 — Performance
-- [ ] PERF-01 per-reader column map for typed reads.
-- [ ] PERF-03 `BulkInsert` reads property values through cached accessors.
-- [ ] PERF-04 direct key access in `HasPrimaryKey` / `GetPrimaryKey`.
-- [ ] PERF-05 indexed replace in `Update`.
-- [ ] PERF-06 streamed JSON load and save.
-- [ ] PERF-07 row limit for single-row dynamic finders.
-- [ ] PERF-10 single field read in `RecordToExpando`.
-- [ ] Benchmarks re-run and recorded.
+### Phase 3 — Performance ✅
+- [x] PERF-01 per-reader column map for typed reads.
+- [x] PERF-03 `BulkInsert` reads property values through cached accessors.
+- [x] PERF-04 direct key access in `HasPrimaryKey` / `GetPrimaryKey`.
+- [x] PERF-05 indexed replace in `Update`.
+- [x] PERF-06 streamed JSON load and save.
+- [x] PERF-07 row limit for single-row dynamic finders.
+- [x] PERF-10 single field read in `RecordToExpando`.
+- [x] Benchmarks re-run and recorded (below).
 
-### Phase 4 — Samples, dependencies, hygiene
-- [ ] BUG-25 safe `Equals` in all sample types.
-- [ ] BUG-26 / SEC-04 / SEC-09 `ProductsController`: anti-forgery, not-found handling, SKU pinning, bind lists, `Details` view.
-- [ ] SEC-03 web sample stores data under `App_Data`.
-- [ ] SEC-08 `Web.config` hardening.
-- [ ] SEC-07 credentials and machine names out of committed config.
-- [ ] SEC-05 Newtonsoft.Json upgraded in all projects.
-- [ ] CQ-02 / CQ-03 / CQ-04 dead code, `JsonExtensions`, culture-safe string handling.
-- [ ] CQ-07 README corrected.
+Measured with `perf-harness/Biggy.Benchmarks` (net8, 10,000 rows, median of two
+runs each, before = `226d0d4`):
 
-### Phase 5 — Needs a decision or a Windows toolchain (not started)
-- [ ] SEC-05 Npgsql 2.0.14.3 → 4.0.x (last line supporting net45) and the web stack (OWIN, Identity, jQuery, jQuery.Validation, Bootstrap). These need a Windows build to verify binding redirects, bundles and the UI.
-- [ ] SEC-06 decide whether the sample's product pages require sign-in.
-- [ ] INF-02 retire the legacy `Tests` project in favour of the harness suites, or port it.
-- [ ] INF-03 convert `Biggy` to an SDK-style project multi-targeting `net45;netstandard2.0`.
-- [ ] PERF-08 return identities from `BulkInsert` (`OUTPUT` / `RETURNING`) instead of reloading.
-- [ ] PERF-09 append-only journal or debounced save for `BiggyList`.
-- [ ] CQ-05 / CQ-06 typed events and per-call validation errors (breaking API changes).
+| Scenario | Before | After |
+|---|---|---|
+| Typed read, 4 columns | 7–9 ms | 1.9–2.4 ms |
+| Typed read, 20 columns | 139–151 ms | 8.7–9.4 ms |
+| Bulk-insert command build | 10.6 ms / 16.0 MB | 4.2 ms / 8.9 MB |
+| Primary-key lookup ×10k | 3.8–4.0 ms / 3.8 MB | 1.3 ms / 0.2 MB |
+| `BiggyList` load, allocations | 3.0 MB | 1.5 MB |
+| `BiggyList.Save` | 10.7–11.0 ms | 12.1–13.4 ms |
+
+`Save` is slightly **slower**: it now writes a temporary file, flushes it to
+disk and swaps it in. That is the price of BUG-11 (a crash mid-save used to
+leave a truncated file). Load time did not measurably change.
+
+### Phase 4 — Samples, dependencies, hygiene ✅
+- [x] BUG-25 safe `Equals` in all sample types (`NWProduct` also compared against the wrong class).
+- [x] BUG-26 / SEC-04 / SEC-09 `ProductsController`: anti-forgery, not-found handling, SKU pinning, bind lists, `Details` view.
+- [x] SEC-03 web sample stores data under `App_Data`. **Existing deployments:** move `Data\*.json` from the site root to `App_Data\Data\`, or the site starts with empty lists.
+- [x] SEC-08 `Web.config` hardening.
+- [x] SEC-07 credentials and machine names out of committed config. The old values stay in git history; if that PostgreSQL login was ever real, change its password.
+- [x] SEC-05 Newtonsoft.Json 6.0.1 / 5.0.6 → 13.0.4 in all projects (also resolves CQ-08).
+- [x] CQ-02 / CQ-03 / CQ-04 dead code, `JsonExtensions`, culture-safe string handling. `MassiveList.InMemory` / `DbDirectory` and `DBTable.DescriptorField` are public, so they were kept (the first two marked `[Obsolete]`) rather than removed.
+- [x] CQ-07 README corrected; mass-assignment caution documented on `Insert` / `Update`.
+
+The sample changes compile against net45 but **have not been run** — please
+click through Products (list, create, edit, details, delete) once in Visual
+Studio.
+
+### Phase 5 — Open: needs a decision or a Windows build
+- [x] SEC-05 Npgsql 2.0.14.3 → 4.0.17 (the last line supporting net45; fixes GHSA-x9vc-6hfv-hg8c). Compiles for net45, and the integration suite passes against PostgreSQL 16 with this exact version (CI runs it on every push). It brings five small `System.*` support packages into `Biggy/packages.config`. Not yet confirmed: a package restore and build of `Biggy.sln` in Visual Studio.
+- [ ] SEC-05 web stack: Microsoft.Owin 2.0.0, Identity.Owin 1.0.0, jQuery 1.10.2, jQuery.Validation 1.11.1, Bootstrap 3.0.0 all have published advisories. Upgrading them replaces script and style files and changes binding redirects, and needs the site running in a browser to check. **Until then, do not deploy the `Web` sample as it stands.**
+- [ ] SEC-06 decide whether the sample's product pages require sign-in. Today anyone can create, edit and delete products.
+- [ ] INF-02 retire the legacy `Tests` project in favour of the harness suites, or port it. It now compiles in CI but still needs a SQL Server with a `NORTHWIND` database to run.
+- [ ] INF-03 convert `Biggy` to an SDK-style project multi-targeting `net45;netstandard2.0`. Changes how the solution is built and opened, so it wants the owner's go-ahead.
+- [ ] PERF-08 return identities from `BulkInsert` (`OUTPUT` / `RETURNING`) instead of reloading. SQL Server does not promise that `OUTPUT` rows come back in insert order, so matching keys to objects needs a design choice.
+- [ ] PERF-09 append-only journal or debounced save for `BiggyList`. A change of file format.
+- [ ] CQ-05 / CQ-06 typed events and per-call validation errors. Breaking API changes.
+
+### Behaviour changes to be aware of
+
+Fixes that change what existing calling code sees:
+
+| Change | Before |
+|---|---|
+| `Delete(null)` throws `ArgumentNullException` (use `DeleteWhere` to delete by condition) | Deleted every row |
+| `Insert` / `Update` throw `ArgumentException` for a property name that is not a plain identifier | Name was pasted into the SQL |
+| `Update(o, null)` throws; `Update<T>` throws if the item's key is unset | Sent an `UPDATE` with a null key, which matched no row and reported nothing |
+| `BiggyList` / `BiggyDB` throw `ArgumentException` for a db name containing a path | Wrote outside the data directory |
+| `MassiveList.Remove` / `BiggyList.Remove` return `false` and raise no events for an item that is not in the list | Raised `ItemRemoved` anyway |
+| Typed reads map `NULL` to `null` / the type's default | Threw `InvalidCastException` |
+| `new BiggyDB().Clowns` and `.Dogs` are different lists | Same list |
+| `BulkInsert` is all-or-nothing | Rows before a failing batch stayed |
+| Enumerating a list gives a snapshot | Could throw if the list changed mid-loop |
 
 ---
 
@@ -215,3 +262,7 @@ keep all harness suites green on **both** databases and keep
 | Date | Change |
 |---|---|
 | 2026-12-25 | Audit completed; roadmap written. Baseline: 36/36 unit, 9/60 integration. |
+| 2026-12-25 | Phases 1–3 (database layer): integration 60/60 on SQL Server and PostgreSQL; unit suites 69/69. |
+| 2026-12-25 | Phases 1–3 (JSON store): `BiggyList` suite 37/37 (21 of the new tests fail on the old code). 166 tests in total. Benchmarks recorded. |
+| 2026-12-25 | Phase 4: sample apps hardened, Newtonsoft.Json 13.0.4, README. Samples compile-checked for net45; not run. |
+| 2026-12-25 | CI added and green on the branch. Npgsql 4.0.17: net45 compile + 60/60 integration with that driver. |
